@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Cargo test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test
+
+      - name: Check CLI surfaces
+        run: |
+          cargo run -- version
+          cargo run -- --help
+          cargo run -- run --help
+
+  canary:
+    name: OpenAI shell-script canary
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Gate and run OpenAI shell-script canary
+        run: |
+          if [ -z "$OPENAI_API_KEY" ]; then
+            echo "::warning title=OpenAI canary skipped::OPENAI_API_KEY secret is not configured; the real shell-script canary did not run."
+            exit 0
+          fi
+
+          cargo build
+          cargo run -- run \
+            --root testdata/skills \
+            --skill shell-script \
+            --eval-id new-script-strict-mode \
+            --workspace ./.skilpel-ci \
+            --provider openai \
+            --target gpt-4o-mini \
+            --judge gpt-4o-mini \
+            --baseline \
+            --min-pass 0.90 \
+            --min-delta 0.20 \
+            --log-format=json \
+            --output=json

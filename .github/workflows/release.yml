@@ -1,0 +1,107 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  create-release:
+    name: Create release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Verify tag matches ruskilpel version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="ruskilpel") | .version')"
+          if [[ "$tag_version" != "$version" ]]; then
+            echo "tag version $tag_version does not match Cargo.toml $version" >&2
+            exit 1
+          fi
+
+      - name: Extract release notes from changelog
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./scripts/release-notes-from-changelog.sh "${GITHUB_REF_NAME#v}" "${GITHUB_REPOSITORY}" > release-notes.md
+
+      - name: Create or update GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          body_path: release-notes.md
+
+  release-assets:
+    name: Build release archive
+    runs-on: ${{ matrix.os }}
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            binary: ruskilpel-linux-amd64
+          - os: macos-14
+            binary: ruskilpel-darwin-arm64
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify tag matches ruskilpel version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_version="${GITHUB_REF_NAME#v}"
+          version="$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="ruskilpel") | .version')"
+          if [[ "$tag_version" != "$version" ]]; then
+            echo "tag version $tag_version does not match Cargo.toml $version" >&2
+            exit 1
+          fi
+
+      - name: Build release binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo build --release
+          cp target/release/ruskilpel "dist/${{ matrix.binary }}"
+
+      - name: Verify release binary version
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected="ruskilpel ${GITHUB_REF_NAME#v}"
+          actual="$(./dist/${{ matrix.binary }} version)"
+          if [[ "$actual" != "$expected" ]]; then
+            echo "version output $actual does not match $expected" >&2
+            exit 1
+          fi
+
+      - name: Generate checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shasum -a 256 "${{ matrix.binary }}" > "${{ matrix.binary }}.sha256"
+
+      - name: Upload GitHub release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release upload "${GITHUB_REF_NAME}" \
+            "dist/${{ matrix.binary }}" \
+            "dist/${{ matrix.binary }}.sha256" \
+            --clobber
